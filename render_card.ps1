@@ -126,11 +126,12 @@ else {
     $rulePen = New-Object System.Drawing.Pen (Parse-HexColor $spec.rule), 2
 
     $sf = [System.Drawing.StringFormat]::GenericTypographic
-    $padX = 96.0
-    $contentW = $width - (2.0 * $padX)
+    $isReel = ($spec.mode -eq "reel_stage")
+    $padX = if ($isReel) { 104.0 } else { 96.0 }
+    $contentW = if ($isReel) { $width - $padX - 132.0 } else { $width - (2.0 * $padX) }
 
     # Top Header
-    $topY = 92.0
+    $topY = if ($isReel) { 210.0 } else { 92.0 }
     $brandFont = New-Object System.Drawing.Font ("Segoe UI", 26, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
     $monoFont = New-Object System.Drawing.Font ("Cascadia Mono", 20, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
     $monoRegularFont = New-Object System.Drawing.Font ("Cascadia Mono", 20, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
@@ -150,7 +151,8 @@ else {
     $pillW = $catSize.Width + (2.0 * $pillPadX)
     $pillH = $catSize.Height + (2.0 * $pillPadY)
 
-    $numX = $width - $padX - $numSize.Width
+    $rightEdge = if ($isReel) { $width - 104.0 } else { $width - $padX }
+    $numX = $rightEdge - $numSize.Width
     $pillX = $numX - 18.0 - $pillW
     $pillY = $topY - 3.0
 
@@ -158,12 +160,12 @@ else {
     $g.DrawString($catText, $monoFont, $pillTextBrush, [float]($pillX + $pillPadX), [float]($pillY + $pillPadY), $sf)
     $g.DrawString($numText, $monoRegularFont, $mutedBrush, [float]$numX, [float]($topY + 6), $sf)
 
-    $topRuleY = 166.0
-    $g.DrawLine($rulePen, [float]$padX, [float]$topRuleY, [float]($width - $padX), [float]$topRuleY)
+    $topRuleY = $topY + 74.0
+    $g.DrawLine($rulePen, [float]$padX, [float]$topRuleY, [float]$rightEdge, [float]$topRuleY)
 
     # Bottom Footer
-    $bottomRuleY = $height - 156.0
-    $g.DrawLine($rulePen, [float]$padX, [float]$bottomRuleY, [float]($width - $padX), [float]$bottomRuleY)
+    $bottomRuleY = if ($isReel) { $height - 340.0 } else { $height - 156.0 }
+    $g.DrawLine($rulePen, [float]$padX, [float]$bottomRuleY, [float]$rightEdge, [float]$bottomRuleY)
 
     $footerY = $bottomRuleY + 34.0
     $g.DrawString("USELESS YET RELEVANT", $monoRegularFont, $mutedBrush, [float]$padX, [float]$footerY, $sf)
@@ -171,43 +173,66 @@ else {
     $handleText = "@mildlynotable.daily"
     $handleSize = $g.MeasureString($handleText, $monoRegularFont, 500, $sf)
     $blocksW = 30.0
-    $handleX = $width - $padX - $blocksW - 16.0 - $handleSize.Width
+    $handleX = $rightEdge - $blocksW - 16.0 - $handleSize.Width
     $g.DrawString($handleText, $monoRegularFont, $mutedBrush, [float]$handleX, [float]$footerY, $sf)
 
     # Two tiny minimal geometric blocks on far right
-    $bx = $width - $padX - 30.0
+    $bx = $rightEdge - 30.0
     $by = $footerY + 6.0
     $g.FillRectangle($accentBrush, [float]$bx, [float]$by, [float]12, [float]12)
     $mutedBlockBrush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(70, (Parse-HexColor $spec.text)))
     $g.FillRectangle($mutedBlockBrush, [float]($bx + 18), [float]$by, [float]12, [float]12)
     $mutedBlockBrush.Dispose()
 
-    # Center Main Block (accent bar + fact + note)
+    # Center Main Block
+    $showFact = if ($null -eq $spec.show_fact) { $true } else { [bool]$spec.show_fact }
+    $showNote = if ($null -eq $spec.show_note) { $true } else { [bool]$spec.show_note }
+
     $factFontSize = [float]$spec.fact_font_size
     $factFont = New-Object System.Drawing.Font ("Segoe UI", $factFontSize, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
     $noteFont = New-Object System.Drawing.Font ("Segoe UI", 31, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
 
-    $factLines = Wrap-Text $g ([string]$spec.fact) $factFont $contentW
-    $noteLines = if ([string]::IsNullOrWhiteSpace([string]$spec.note)) { @() } else { Wrap-Text $g ([string]$spec.note) $noteFont ($contentW - 40.0) }
+    if (-not $showFact) {
+        # Stage 1 intro card for Reels
+        $hookFont = New-Object System.Drawing.Font ("Segoe UI", 64, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+        $subHookFont = New-Object System.Drawing.Font ("Cascadia Mono", 24, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+        $hookText = [string]$spec.category + " / " + [string]$spec.fact_num
+        $hookLines = Wrap-Text $g $hookText $hookFont $contentW
+        $hookLineH = 64.0 * 1.15
+        $totalH = 8.0 + 36.0 + ($hookLines.Count * $hookLineH) + 28.0 + 30.0
+        $startY = $topRuleY + (($bottomRuleY - $topRuleY - $totalH) / 2.0)
 
-    $factLineH = $factFontSize * 1.18
-    $noteLineH = 31.0 * 1.42
-    $barH = 8.0
-    $gapAfterBar = 38.0
-    $gapAfterFact = if ($noteLines.Count -gt 0) { 38.0 } else { 0.0 }
+        $g.FillRectangle($accentBrush, [float]$padX, [float]$startY, [float]72, [float]8)
+        $curY = $startY + 8.0 + 36.0
+        $curY = Draw-WrappedLines $g $hookLines $hookFont $textBrush $padX $curY $hookLineH
+        $g.DrawString("USELESS YET RELEVANT", $subHookFont, $mutedBrush, [float]$padX, [float]($curY + 20.0), $sf)
 
-    $totalBlockH = $barH + $gapAfterBar + ($factLines.Count * $factLineH) + $gapAfterFact + ($noteLines.Count * $noteLineH)
-    $availTop = $topRuleY
-    $availBottom = $bottomRuleY
-    $startY = $availTop + (($availBottom - $availTop - $totalBlockH) / 2.0)
+        $hookFont.Dispose()
+        $subHookFont.Dispose()
+    }
+    else {
+        $factLines = Wrap-Text $g ([string]$spec.fact) $factFont $contentW
+        $noteLines = if ([string]::IsNullOrWhiteSpace([string]$spec.note)) { @() } else { Wrap-Text $g ([string]$spec.note) $noteFont ($contentW - 24.0) }
 
-    # Accent bar
-    $g.FillRectangle($accentBrush, [float]$padX, [float]$startY, [float]72, [float]$barH)
-    $curY = $startY + $barH + $gapAfterBar
-    $curY = Draw-WrappedLines $g $factLines $factFont $textBrush $padX $curY $factLineH
-    if ($noteLines.Count -gt 0) {
-        $curY += $gapAfterFact
-        [void](Draw-WrappedLines $g $noteLines $noteFont $mutedBrush $padX $curY $noteLineH)
+        $factLineH = $factFontSize * 1.18
+        $noteLineH = 31.0 * 1.42
+        $barH = 8.0
+        $gapAfterBar = 38.0
+        $gapAfterFact = if ($noteLines.Count -gt 0) { 38.0 } else { 0.0 }
+
+        $totalBlockH = $barH + $gapAfterBar + ($factLines.Count * $factLineH) + $gapAfterFact + ($noteLines.Count * $noteLineH)
+        $availTop = $topRuleY
+        $availBottom = $bottomRuleY
+        $startY = $availTop + (($availBottom - $availTop - $totalBlockH) / 2.0)
+
+        # Accent bar
+        $g.FillRectangle($accentBrush, [float]$padX, [float]$startY, [float]72, [float]$barH)
+        $curY = $startY + $barH + $gapAfterBar
+        $curY = Draw-WrappedLines $g $factLines $factFont $textBrush $padX $curY $factLineH
+        if ($showNote -and $noteLines.Count -gt 0) {
+            $curY += $gapAfterFact
+            [void](Draw-WrappedLines $g $noteLines $noteFont $mutedBrush $padX $curY $noteLineH)
+        }
     }
 
     $brandFont.Dispose()

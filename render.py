@@ -6,14 +6,16 @@ import argparse
 import json
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 FACTS_PATH = BASE_DIR / "facts.json"
 POSTS_DIR = BASE_DIR / "posts"
+REELS_DIR = BASE_DIR / "reels"
 ASSETS_DIR = BASE_DIR / "assets"
 PS_RENDERER = BASE_DIR / "render_card.ps1"
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # Curated flat solid-color palettes (Swiss editorial aesthetic, zero gradients)
 PALETTES = [
@@ -156,28 +158,30 @@ def choose_font_size(fact_text: str) -> int:
     return 48
 
 
-def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict:
-    facts = load_facts()
-    target = None
+def select_fact(facts: list[dict], fact_id: int | None) -> dict:
     if fact_id is not None:
         for f in facts:
             if f["id"] == fact_id:
-                target = f
-                break
-        if target is None:
-            raise ValueError(f"Fact id {fact_id} not found.")
-    else:
-        posted_count = sum(1 for f in facts if f.get("posted"))
-        want_gaming = (posted_count % 7) < 5
-        unposted = [f for f in facts if not f.get("posted")]
-        if not unposted:
-            raise RuntimeError("All facts in facts.json have already been posted. Add more facts first.")
-        preferred = [
-            f
-            for f in unposted
-            if (f.get("category", "").upper() == "GAMING") == want_gaming
-        ]
-        target = preferred[0] if preferred else unposted[0]
+                return f
+        raise ValueError(f"Fact id {fact_id} not found.")
+
+    unposted = [f for f in facts if not f.get("posted")]
+    if not unposted:
+        raise RuntimeError("All facts in facts.json have already been posted. Add more facts first.")
+
+    # Mon-Fri (5 days/week): GAMING; Sat-Sun (2 days/week): other topics.
+    want_gaming = datetime.now(IST).weekday() < 5
+    preferred = [
+        f
+        for f in unposted
+        if (f.get("category", "").upper() == "GAMING") == want_gaming
+    ]
+    return preferred[0] if preferred else unposted[0]
+
+
+def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict:
+    facts = load_facts()
+    target = select_fact(facts, fact_id)
 
     palette = PALETTES[(target["id"] - 1) % len(PALETTES)]
     out_path = POSTS_DIR / f"fact_{target['id']:03d}.png"
@@ -199,26 +203,109 @@ def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict
     if mark_posted:
         target["posted"] = True
         target["posted_at"] = datetime.now(timezone.utc).isoformat()
+        target["media_type"] = "image"
     target["image_path"] = str(out_path)
     save_facts(facts)
 
-    public_url = (
-        f"https://raw.githubusercontent.com/Dreth-Ma5ter/mildlynotable-posts/main/posts/fact_{target['id']:03d}.png"
-    )
+    rel_path = f"posts/fact_{target['id']:03d}.png"
+    public_url = f"https://raw.githubusercontent.com/Dreth-Ma5ter/mildlynotable-posts/main/{rel_path}"
 
     return {
         "id": target["id"],
         "category": target["category"],
         "palette": palette["name"],
+        "media_type": "image",
         "image_path": str(out_path),
+        "rel_path": rel_path,
         "public_url": public_url,
         "caption": target["caption"],
         "posted": target["posted"],
     }
 
 
-def push_to_github(fact_id: int) -> None:
-    subprocess.run(["git", "-C", str(BASE_DIR), "add", f"posts/fact_{fact_id:03d}.png", "facts.json"], check=True)
+def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict:
+    import imageio_ffmpeg
+
+    facts = load_facts()
+    target = select_fact(facts, fact_id)
+    palette = PALETTES[(target["id"] - 1) % len(PALETTES)]
+    REELS_DIR.mkdir(parents=True, exist_ok=True)
+    out_path = REELS_DIR / f"reel_{target['id']:03d}.mp4"
+
+    base_spec = {
+        "mode": "reel_stage",
+        "width": 1080,
+        "height": 1920,
+        "category": target.get("category", "TRIVIA").upper(),
+        "fact_num": f"NO. {target['id']:03d}",
+        "fact": target["fact"],
+        "note": target.get("note", ""),
+        "fact_font_size": choose_font_size(target["fact"]),
+        **palette,
+    }
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+        s1, s2, s3 = tmp / "s1.png", tmp / "s2.png", tmp / "s3.png"
+        run_ps_renderer({**base_spec, "output_path": str(s1), "show_fact": False, "show_note": False})
+        run_ps_renderer({**base_spec, "output_path": str(s2), "show_fact": True, "show_note": False})
+        run_ps_renderer({**base_spec, "output_path": str(s3), "show_fact": True, "show_note": True})
+
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        # 1.2s intro + 3.4s fact + 3.4s fact+note, with 0.35s crossfades -> 7.3s smooth 1080x1920 Reel
+        filter_complex = (
+            "[0:v][1:v]xfade=transition=fade:duration=0.35:offset=0.95[v01];"
+            "[v01][2:v]xfade=transition=fade:duration=0.35:offset=4.00,format=yuv420p[vout]"
+        )
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-loop", "1", "-t", "1.30", "-i", str(s1),
+            "-loop", "1", "-t", "3.40", "-i", str(s2),
+            "-loop", "1", "-t", "3.30", "-i", str(s3),
+            "-f", "lavfi", "-t", "7.30", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-filter_complex", filter_complex,
+            "-map", "[vout]",
+            "-map", "3:a",
+            "-c:v", "libx264",
+            "-r", "30",
+            "-crf", "20",
+            "-preset", "medium",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-movflags", "+faststart",
+            "-shortest",
+            str(out_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not out_path.exists():
+            raise RuntimeError(f"ffmpeg failed (code {res.returncode}): {res.stderr}")
+
+    if mark_posted:
+        target["posted"] = True
+        target["posted_at"] = datetime.now(timezone.utc).isoformat()
+        target["media_type"] = "reel"
+    target["reel_path"] = str(out_path)
+    save_facts(facts)
+
+    rel_path = f"reels/reel_{target['id']:03d}.mp4"
+    public_url = f"https://raw.githubusercontent.com/Dreth-Ma5ter/mildlynotable-posts/main/{rel_path}"
+
+    return {
+        "id": target["id"],
+        "category": target["category"],
+        "palette": palette["name"],
+        "media_type": "reel",
+        "reel_path": str(out_path),
+        "rel_path": rel_path,
+        "public_url": public_url,
+        "caption": target["caption"],
+        "posted": target["posted"],
+    }
+
+
+def push_to_github(rel_path: str, commit_msg: str) -> None:
+    subprocess.run(["git", "-C", str(BASE_DIR), "add", rel_path, "facts.json"], check=True)
     status = subprocess.run(
         ["git", "-C", str(BASE_DIR), "status", "--porcelain"],
         capture_output=True,
@@ -227,7 +314,7 @@ def push_to_github(fact_id: int) -> None:
     )
     if status.stdout.strip():
         subprocess.run(
-            ["git", "-C", str(BASE_DIR), "commit", "-m", f"Add fact #{fact_id:03d}"],
+            ["git", "-C", str(BASE_DIR), "commit", "-m", commit_msg],
             check=True,
         )
         subprocess.run(["git", "-C", str(BASE_DIR), "push", "origin", "main"], check=True)
@@ -236,19 +323,26 @@ def push_to_github(fact_id: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate @mildlynotable.daily visuals.")
     parser.add_argument("--profile", action="store_true", help="Render the 1024x1024 profile picture.")
+    parser.add_argument("--reel", action="store_true", help="Render a 1080x1920 MP4 Reel instead of a static image.")
     parser.add_argument("--id", type=int, default=None, help="Specific fact ID to render (defaults to next unposted).")
     parser.add_argument("--mark-posted", action="store_true", help="Mark the rendered fact as posted in facts.json.")
-    parser.add_argument("--push", action="store_true", help="Commit and push the rendered post to GitHub.")
+    parser.add_argument("--push", action="store_true", help="Commit and push the rendered media to GitHub.")
     args = parser.parse_args()
 
     result: dict = {}
     if args.profile:
         result["profile_picture"] = str(generate_profile())
     if not args.profile or args.id is not None:
-        post_info = generate_post(fact_id=args.id, mark_posted=args.mark_posted)
-        if args.push:
-            push_to_github(post_info["id"])
-        result["post"] = post_info
+        if args.reel:
+            info = generate_reel(fact_id=args.id, mark_posted=args.mark_posted)
+            if args.push:
+                push_to_github(info["rel_path"], f"Add reel #{info['id']:03d}")
+            result["reel"] = info
+        else:
+            info = generate_post(fact_id=args.id, mark_posted=args.mark_posted)
+            if args.push:
+                push_to_github(info["rel_path"], f"Add fact #{info['id']:03d}")
+            result["post"] = info
     print(json.dumps(result, indent=2))
 
 
