@@ -13,9 +13,22 @@ BASE_DIR = Path(__file__).resolve().parent
 FACTS_PATH = BASE_DIR / "facts.json"
 POSTS_DIR = BASE_DIR / "posts"
 REELS_DIR = BASE_DIR / "reels"
+MUSIC_DIR = BASE_DIR / "music"
 ASSETS_DIR = BASE_DIR / "assets"
 PS_RENDERER = BASE_DIR / "render_card.ps1"
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def pick_custom_music(fact_id: int) -> Path | None:
+    if not MUSIC_DIR.exists():
+        return None
+    tracks = sorted(
+        p for p in MUSIC_DIR.iterdir()
+        if p.is_file() and p.suffix.lower() in {".mp3", ".wav", ".m4a", ".aac"}
+    )
+    if not tracks:
+        return None
+    return tracks[(fact_id - 1) % len(tracks)]
 
 # Curated flat solid-color palettes (Swiss editorial aesthetic, zero gradients)
 PALETTES = [
@@ -225,6 +238,7 @@ def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict
 
 def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict:
     import imageio_ffmpeg
+    import music_gen
 
     facts = load_facts()
     target = select_fact(facts, fact_id)
@@ -247,11 +261,19 @@ def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
         s1, s2, s3 = tmp / "s1.png", tmp / "s2.png", tmp / "s3.png"
+        audio_m4a = tmp / "bg.m4a"
         run_ps_renderer({**base_spec, "output_path": str(s1), "show_fact": False, "show_note": False})
         run_ps_renderer({**base_spec, "output_path": str(s2), "show_fact": True, "show_note": False})
         run_ps_renderer({**base_spec, "output_path": str(s3), "show_fact": True, "show_note": True})
 
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+        music_gen.prepare_audio_m4a(
+            ffmpeg_exe=ffmpeg,
+            out_m4a=audio_m4a,
+            duration=7.30,
+            variant=(target["id"] - 1),
+            custom_track=pick_custom_music(target["id"]),
+        )
         # 1.2s intro + 3.4s fact + 3.4s fact+note, with 0.35s crossfades -> 7.3s smooth 1080x1920 Reel
         filter_complex = (
             "[0:v][1:v]xfade=transition=fade:duration=0.35:offset=0.95[v01];"
@@ -263,7 +285,7 @@ def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict
             "-loop", "1", "-t", "1.30", "-i", str(s1),
             "-loop", "1", "-t", "3.40", "-i", str(s2),
             "-loop", "1", "-t", "3.30", "-i", str(s3),
-            "-f", "lavfi", "-t", "7.30", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-i", str(audio_m4a),
             "-filter_complex", filter_complex,
             "-map", "[vout]",
             "-map", "3:a",
@@ -271,8 +293,7 @@ def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict
             "-r", "30",
             "-crf", "20",
             "-preset", "medium",
-            "-c:a", "aac",
-            "-b:a", "128k",
+            "-c:a", "copy",
             "-movflags", "+faststart",
             "-shortest",
             str(out_path),
@@ -302,6 +323,46 @@ def generate_reel(fact_id: int | None = None, mark_posted: bool = False) -> dict
         "caption": target["caption"],
         "posted": target["posted"],
     }
+
+
+def remux_reel_music(fact_id: int) -> Path:
+    """Fast-mux royalty-free background music onto an already rendered Reel without re-encoding video."""
+    import imageio_ffmpeg
+    import music_gen
+
+    reel_path = REELS_DIR / f"reel_{fact_id:03d}.mp4"
+    if not reel_path.exists():
+        raise FileNotFoundError(f"Missing Reel file: {reel_path}")
+
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+        audio_m4a = tmp / "bg.m4a"
+        tmp_mp4 = tmp / "out.mp4"
+        music_gen.prepare_audio_m4a(
+            ffmpeg_exe=ffmpeg,
+            out_m4a=audio_m4a,
+            duration=7.30,
+            variant=(fact_id - 1),
+            custom_track=pick_custom_music(fact_id),
+        )
+        cmd = [
+            ffmpeg, "-y",
+            "-i", str(reel_path),
+            "-i", str(audio_m4a),
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "copy",
+            "-movflags", "+faststart",
+            "-shortest",
+            str(tmp_mp4),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not tmp_mp4.exists():
+            raise RuntimeError(f"Remux failed for {reel_path.name}: {res.stderr}")
+        reel_path.write_bytes(tmp_mp4.read_bytes())
+    return reel_path
 
 
 def push_to_github(rel_path: str, commit_msg: str) -> None:
