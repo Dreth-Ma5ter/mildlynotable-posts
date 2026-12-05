@@ -167,12 +167,17 @@ def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict
         if target is None:
             raise ValueError(f"Fact id {fact_id} not found.")
     else:
-        for f in facts:
-            if not f.get("posted"):
-                target = f
-                break
-        if target is None:
+        posted_count = sum(1 for f in facts if f.get("posted"))
+        want_gaming = (posted_count % 7) < 5
+        unposted = [f for f in facts if not f.get("posted")]
+        if not unposted:
             raise RuntimeError("All facts in facts.json have already been posted. Add more facts first.")
+        preferred = [
+            f
+            for f in unposted
+            if (f.get("category", "").upper() == "GAMING") == want_gaming
+        ]
+        target = preferred[0] if preferred else unposted[0]
 
     palette = PALETTES[(target["id"] - 1) % len(PALETTES)]
     out_path = POSTS_DIR / f"fact_{target['id']:03d}.png"
