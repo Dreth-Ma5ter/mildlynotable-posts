@@ -178,18 +178,10 @@ def select_fact(facts: list[dict], fact_id: int | None) -> dict:
                 return f
         raise ValueError(f"Fact id {fact_id} not found.")
 
-    unposted = [f for f in facts if not f.get("posted")]
+    unposted = sorted((f for f in facts if not f.get("posted")), key=lambda x: x["id"])
     if not unposted:
         raise RuntimeError("All facts in facts.json have already been posted. Add more facts first.")
-
-    # Mon-Fri (5 days/week): GAMING; Sat-Sun (2 days/week): other topics.
-    want_gaming = datetime.now(IST).weekday() < 5
-    preferred = [
-        f
-        for f in unposted
-        if (f.get("category", "").upper() == "GAMING") == want_gaming
-    ]
-    return preferred[0] if preferred else unposted[0]
+    return unposted[0]
 
 
 def generate_post(fact_id: int | None = None, mark_posted: bool = False) -> dict:
